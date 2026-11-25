@@ -55,8 +55,8 @@ struct Args {
     /// Before indexing, install the Debian source package's Build-Depends from
     /// debian/control via apt. These resolve to concrete packages, unlike the
     /// build system's own declared dependencies, so indexers that need the
-    /// build environment present (e.g. scip-python reading setup.py metadata)
-    /// work.
+    /// build environment present (e.g. pyrefly reading pyproject.toml metadata
+    /// and typeshed stubs for installed packages) work.
     #[arg(long)]
     apt_build_deps: bool,
 

@@ -8,7 +8,7 @@ source package.
 | Build system            | Indexer                                                             | Language   |
 |-------------------------|---------------------------------------------------------------------|------------|
 | cargo                   | [rust-analyzer](https://github.com/rust-lang/rust-analyzer)         | rust       |
-| setup.py                | [scip-python](https://github.com/jelmer/scip-python-rs)             | python     |
+| setup.py                | [pyrefly](https://pyrefly.org/)                                     | python     |
 | golang                  | [scip-go](https://github.com/sourcegraph/scip-go)                   | go         |
 | maven / gradle          | [scip-java](https://github.com/sourcegraph/scip-java)               | java       |
 | node                    | [scip-typescript](https://github.com/sourcegraph/scip-typescript)   | typescript |
@@ -27,6 +27,11 @@ alongside `cpp.scip`).
 Cargo projects are indexed with all cargo features enabled (rust-analyzer's
 `cargo.features = "all"`), so feature-gated code is covered rather than left
 to the tree-sitter pass.
+
+Python indexing is driven by a type-checker (pyrefly), not an AST walker,
+so files pyrefly cannot resolve as part of the project (test fixtures,
+scripts with import errors, optional back-ends) are omitted from `python.scip`
+and picked up by the tree-sitter pass instead.
 
 ## FFI companions
 
@@ -105,8 +110,8 @@ Options:
 - `--session` - session backend, e.g. `plain` or `unshare:sid`.
 - `--apt-build-deps` - install the Debian source package's `Build-Depends`
   from `debian/control` via apt before indexing. Useful for indexers that
-  need the build environment present (e.g. `scip-python` reading `setup.py`
-  metadata).
+  need the build environment present (e.g. `pyrefly` reading `pyproject.toml`
+  metadata and resolving imports to installed packages).
 - `--offline` - isolate the session from the network. Off by default; most
   indexers need the network to install build deps, download release binaries,
   or resolve package registries.
@@ -122,8 +127,8 @@ exits non-zero.
 
 ## Release-binary indexers
 
-`scip-clang`, `scip-go` and `scip-java` are not packaged for apt/npm/gem, so
-they are downloaded on demand from their GitHub releases into the session's
-`/usr/local/bin`. The release tag is resolved from the GitHub API at run time
-rather than pinned; set `GITHUB_TOKEN` in the environment to raise the API
-rate limit from 60 to 5000 requests/hour.
+`scip-clang`, `scip-go`, `scip-java` and `pyrefly` are not packaged for
+apt/npm/gem, so they are downloaded on demand from their GitHub releases
+into the session's `/usr/local/bin`. The release tag is resolved from the
+GitHub API at run time rather than pinned; set `GITHUB_TOKEN` in the
+environment to raise the API rate limit from 60 to 5000 requests/hour.

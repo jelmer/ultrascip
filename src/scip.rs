@@ -44,7 +44,7 @@ fn run_indexer(
         ),
         "setup.py" => (
             "python",
-            "scip-python",
+            "pyrefly",
             index_python(session, installer, fixers, output)?,
         ),
         "golang" => (
@@ -156,9 +156,10 @@ struct ReleaseIndexer {
     repo: &'static str,
     /// The release asset to download, relative to the release. `{tag}` is
     /// replaced with the resolved release tag (e.g. `v0.12.3`) for projects
-    /// that embed the version in the asset name. `{arch}` and `{goarch}` are
-    /// replaced with the host architecture in the relevant naming style (e.g.
-    /// `x86_64`/`aarch64` and `amd64`/`arm64`).
+    /// that embed the version in the asset name. `{arch}`, `{goarch}` and
+    /// `{release_arch}` are replaced with the host architecture in the
+    /// relevant naming style (`x86_64`/`aarch64`, `amd64`/`arm64`, and
+    /// `x86_64`/`arm64` respectively).
     asset: &'static str,
     artifact: ReleaseArtifact,
 }
@@ -182,6 +183,19 @@ fn host_goarch() -> Result<&'static str, Error> {
     }
 }
 
+/// The host architecture in the `x86_64`/`arm64` mixed naming used by e.g.
+/// pyrefly's release tarballs (Rust-style on x86, Go-style on arm).
+fn host_release_arch() -> Result<&'static str, Error> {
+    match std::env::consts::ARCH {
+        "x86_64" => Ok("x86_64"),
+        "aarch64" => Ok("arm64"),
+        other => Err(Error::Other(format!(
+            "Unsupported architecture for release-binary indexer: {}",
+            other
+        ))),
+    }
+}
+
 impl ReleaseIndexer {
     /// Build the download URL for the resolved release `tag`.
     fn download_url(&self, tag: &str) -> Result<String, Error> {
@@ -191,6 +205,9 @@ impl ReleaseIndexer {
         }
         if asset.contains("{goarch}") {
             asset = asset.replace("{goarch}", host_goarch()?);
+        }
+        if asset.contains("{release_arch}") {
+            asset = asset.replace("{release_arch}", host_release_arch()?);
         }
         Ok(format!(
             "https://github.com/{}/releases/download/{}/{}",
@@ -224,6 +241,12 @@ const RELEASE_BINARY_INDEXERS: &[ReleaseIndexer] = &[
         repo: "sourcegraph/scip-java",
         asset: "scip-java-{tag}",
         artifact: ReleaseArtifact::Binary,
+    },
+    ReleaseIndexer {
+        binary: "pyrefly",
+        repo: "facebook/pyrefly",
+        asset: "pyrefly-linux-{release_arch}.tar.gz",
+        artifact: ReleaseArtifact::Tarball { member: "pyrefly" },
     },
 ];
 
@@ -338,72 +361,6 @@ fn provide_release_indexer(session: &dyn Session, binary: &str) -> Result<Option
     Ok(Some(tag))
 }
 
-/// Indexers built from a git checkout with `cargo install --git`, because they
-/// are not published to any package registry the installer can resolve.
-///
-/// This has to run before `guaranteed_which`, which would otherwise resolve the
-/// binary through ognibuild's own mapping: `scip-python` there means
-/// Sourcegraph's npm package, not the Rust indexer we want.
-const CARGO_GIT_INDEXERS: &[CargoGitIndexer] = &[CargoGitIndexer {
-    binary: "scip-python",
-    repo: "https://github.com/jelmer/scip-python-rs",
-}];
-
-/// An indexer installed by building it from its git repository.
-struct CargoGitIndexer {
-    /// The session binary name this provides (and the key callers look up by).
-    binary: &'static str,
-    /// The git repository to build from.
-    repo: &'static str,
-}
-
-/// Build a git-hosted indexer into the session if it is not already on PATH.
-/// No-op for any other binary.
-///
-/// `cargo install --root /usr/local` puts the binary in `/usr/local/bin`, the
-/// same PATH location `provide_release_indexer` writes to. Cargo checks out the
-/// repository's submodules itself, so a project vendoring its dependencies that
-/// way builds without extra handling.
-fn provide_cargo_git_indexer(
-    session: &dyn Session,
-    installer: &dyn Installer,
-    fixers: &[&dyn BuildFixer<InstallerError>],
-    binary: &str,
-) -> Result<(), Error> {
-    let Some(indexer) = CARGO_GIT_INDEXERS
-        .iter()
-        .find(|indexer| indexer.binary == binary)
-    else {
-        return Ok(());
-    };
-    if ognibuild::session::which(session, binary).is_some() {
-        return Ok(());
-    }
-    // `cargo install` needs cargo itself, which is resolved via apt and so needs
-    // the full installer stack (see the matching note in `index_perl`).
-    let cargo = guaranteed_which(session, installer, "cargo")?;
-    log::info!("Building {} from {}", binary, indexer.repo);
-    run_fixing_problems::<_, Error>(
-        fixers,
-        None,
-        session,
-        &[
-            cargo.to_str().unwrap(),
-            "install",
-            "--git",
-            indexer.repo,
-            "--locked",
-            "--root",
-            "/usr/local",
-        ],
-        false,
-        None,
-        None,
-        None,
-    )?;
-    Ok(())
-}
-
 /// Run an indexer binary, resolving missing dependencies as it goes.
 ///
 /// Returns the indexer's version, which the manifest records so a consumer can
@@ -419,7 +376,6 @@ fn run_index_command(
     args: &[&str],
 ) -> Result<Option<String>, Error> {
     let downloaded = provide_release_indexer(session, binary)?;
-    provide_cargo_git_indexer(session, installer, fixers, binary)?;
     let binary_path = guaranteed_which(session, installer, binary)?;
     let mut argv = vec![binary_path.to_str().unwrap()];
     argv.extend_from_slice(args);
@@ -605,27 +561,62 @@ fn index_vala(
     run_index_command(session, installer, fixers, "scip-vala", &args)
 }
 
+/// Drive `pyrefly check --report-scip` to index a Python project. Pyrefly's
+/// SCIP output is still marked experimental upstream, so flag surface may
+/// change.
 fn index_python(
     session: &dyn Session,
     installer: &dyn Installer,
     fixers: &[&dyn BuildFixer<InstallerError>],
     output: &str,
 ) -> Result<Option<String>, Error> {
-    // scip-python crashes when it cannot determine the project name and version
-    // itself (e.g. a dynamic version with no VCS metadata), so resolve them up
-    // front via the project's PEP 517 wheel metadata and pass them explicitly.
-    let mut args = vec!["--output", output];
+    // pyrefly derives project name/version from pyproject.toml, but setup.py
+    // projects often have neither a [project] table nor the Poetry fallback;
+    // a PEP 517 build-backend probe resolves the pair for any backend
+    // (setuptools, poetry, flit, ...), so pass it in explicitly when available.
+    let mut args = vec!["check", "--report-scip", output];
     let metadata = python_project_name_version(session);
     if let Some((name, version)) = metadata.as_ref() {
-        args.extend(["--project-name", name, "--project-version", version]);
+        args.extend([
+            "--report-scip-project-name",
+            name,
+            "--report-scip-project-version",
+            version,
+        ]);
     } else {
         log::warn!(
             "Could not resolve Python project name/version; \
-             scip-python will fall back to the directory name"
+             pyrefly will derive them from pyproject.toml if present"
         );
     }
-    args.push(".");
-    run_index_command(session, installer, fixers, "scip-python", &args)
+    // Without an explicit target pyrefly walks up from the process cwd
+    // looking for a config, and falls back to walking the filesystem from
+    // `/`; pass an absolute project path so neither the session's cwd nor
+    // the ognibuild run path (which currently loses the chdir) matters.
+    let project = std::env::current_dir()
+        .map_err(|e| Error::Other(format!("cannot resolve project path: {}", e)))?
+        .to_string_lossy()
+        .into_owned();
+    args.push(&project);
+    // pyrefly exits non-zero when the project has type errors even though it
+    // still writes the SCIP index, so an error-free run is the exception.
+    // run_index_command treats non-zero as failure, so fall back to checking
+    // whether the output file was produced.
+    let result = run_index_command(session, installer, fixers, "pyrefly", &args);
+    match result {
+        Ok(v) => Ok(v),
+        Err(e) => {
+            if session.exists(Path::new(output)) {
+                log::warn!(
+                    "pyrefly exited non-zero (likely type errors in the project), \
+                     but the SCIP index was still written; keeping it"
+                );
+                Ok(crate::version::probe_session(session, "pyrefly"))
+            } else {
+                Err(e)
+            }
+        }
+    }
 }
 
 /// Resolve a Python project's name and version via its PEP 517 wheel metadata.
@@ -1357,6 +1348,15 @@ mod tests {
         assert_eq!(
             find("scip-java").download_url("v0.12.3").unwrap(),
             "https://github.com/sourcegraph/scip-java/releases/download/v0.12.3/scip-java-v0.12.3"
+        );
+        // pyrefly uses x86_64 on x86 but arm64 (not aarch64) on arm, so it
+        // gets its own {release_arch} placeholder.
+        assert_eq!(
+            find("pyrefly").download_url("1.5.0").unwrap(),
+            format!(
+                "https://github.com/facebook/pyrefly/releases/download/1.5.0/pyrefly-linux-{}.tar.gz",
+                host_release_arch().unwrap()
+            )
         );
     }
 
