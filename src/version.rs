@@ -8,7 +8,7 @@
 //! Generators come in three kinds and none of them report a version the same
 //! way. Release binaries (scip-clang, scip-go, scip-java) have a release tag
 //! known only when this run downloaded them. Indexers installed into the
-//! session (rust-analyzer, scip-python, ...) and host-side post-passes
+//! session (rust-analyzer, pyrefly, ...) and host-side post-passes
 //! (debian-lsp, scip-shell, ...) have to be asked. In-process augment crates
 //! are compiled into ultrascip and know their version statically.
 //!
@@ -29,9 +29,9 @@ pub type Generators = BTreeMap<String, Option<String>>;
 /// Normalize the `--version` output of a tool into a bare version string.
 ///
 /// Tools disagree on the shape: rust-analyzer prints `rust-analyzer 1.95.0`,
-/// scip-python prints a bare `0.6.6`, others prefix a `v`. Strip a leading
-/// tool-name prefix and a `v`, and take the first line, so the recorded value
-/// is comparable across tools.
+/// pyrefly prints `pyrefly 1.5.0`, scip-go prints `scip-go v0.2.7`. Strip a
+/// leading tool-name prefix and a `v`, and take the first line, so the
+/// recorded value is comparable across tools.
 ///
 /// Returns None when the output carries nothing version-like, so a tool that
 /// prints a usage message (or nothing) on `--version` records as unknown
@@ -141,11 +141,8 @@ mod tests {
 
     #[test]
     fn test_normalize_bare() {
-        // scip-python prints a bare version.
-        assert_eq!(
-            normalize("scip-python", "0.6.6\n"),
-            Some("0.6.6".to_string())
-        );
+        // Some tools print a bare version with no name prefix.
+        assert_eq!(normalize("some-tool", "0.6.6\n"), Some("0.6.6".to_string()));
     }
 
     #[test]
